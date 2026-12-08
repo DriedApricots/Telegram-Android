@@ -1,0 +1,65 @@
+// The drops' light on round glass, ported from Telegram-iOS Profile v2 (ProfileGiftDrop.metal, profileGiftLightFragment;
+// the prototype's avatarRim and glassGlint): a drop nearby lights an arc of the edge on its side in its colour, a thin
+// band at the edge and a soft wash inside. `shape`: the shape's centre (pixels of the canvas), its half sides (points),
+// `corner` its corner radius in points (a circle: half sides = radius = corner, `isCircle` 1). `drops`: seven numbers a
+// drop (x, y in the canvas's pixels, radius in points, r, g, b, strength), `count` numbers used. Drawn with BlendMode.PLUS:
+// pure light, alpha 0 (iOS: plus-lighter).
+
+uniform float density;
+uniform float2 center;
+uniform float2 halfSize;
+uniform float corner;
+uniform float isCircle;
+uniform float drops[84];
+uniform float count;
+
+half4 main(float2 fc) {
+    float2 p = (fc - center) / density;
+    float2 q = abs(p) - halfSize + corner;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+    float band = exp(-pow((sd + 0.9) / 1.1, 2.0));
+    float inner = exp(-max(-sd, 0.0) / 14.0) * (1.0 - smoothstep(-0.6, 0.2, sd));
+    if (band < 0.004 && inner < 0.004) {
+        return half4(0.0);
+    }
+    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    float2 n;
+    if (isCircle > 0.5) {
+        n = p / max(length(p), 1e-3);
+    } else {
+        n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) * s : (q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y));
+    }
+    float3 light = float3(0.0);
+    float3 wash = float3(0.0);
+    for (int i = 0; i < 12; i++) {
+        if (float(i * 7) >= count) {
+            continue;
+        }
+        float3 tint = float3(drops[i * 7 + 3], drops[i * 7 + 4], drops[i * 7 + 5]);
+        float r = drops[i * 7 + 2];
+        float2 dropPoint = (float2(drops[i * 7], drops[i * 7 + 1]) - center) / density;
+        if (isCircle > 0.5) {
+            // The avatar: the arc a drop takes up of its sky, seen from the avatar's middle (avatarRim).
+            float2 to = dropPoint;
+            float far = max(length(to), 1.0);
+            float gap = max(far - halfSize.x - r, 0.0);
+            float near = exp(-gap / 24.0) * drops[i * 7 + 6];
+            float halfAngle = asin(clamp(r / far, 0.0, 1.0)) + 0.5;
+            float facing = dot(n, to / far);
+            light += tint * smoothstep(cos(halfAngle), 1.0, facing) * near;
+            wash += tint * smoothstep(cos(halfAngle + 0.4), 1.0, facing) * near;
+        } else {
+            // A button: seen from the point of the edge (glassGlint).
+            float2 to = dropPoint - p;
+            float far = max(length(to), 1.0);
+            float gap = max(far - r, 0.0);
+            float near = exp(-gap / 26.0) * drops[i * 7 + 6];
+            float halfAngle = asin(clamp(r / far, 0.0, 1.0)) + 0.5;
+            float facing = dot(n, to / far);
+            light += tint * smoothstep(cos(halfAngle), 1.0, facing) * near;
+            wash += tint * smoothstep(cos(halfAngle + 0.5), 1.0, facing) * near;
+        }
+    }
+    float3 c = clamp(light, 0.0, 1.0) * band * 1.8 + clamp(wash, 0.0, 1.0) * inner * 0.4;
+    return half4(half3(c), 0.0);
+}

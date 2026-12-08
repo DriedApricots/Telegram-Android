@@ -271,6 +271,8 @@ import org.telegram.ui.Components.Premium.ProfilePremiumCell;
 import org.telegram.ui.Gifts.GiftRecipientSheet;
 import org.telegram.ui.Components.ProfileGalleryView;
 import org.telegram.ui.Components.ProfileGooeyView;
+import org.telegram.ui.Components.ProfileSuction;
+import org.telegram.ui.Components.ProfileSuctionView;
 import org.telegram.ui.Components.ProfileMusicView;
 import org.telegram.ui.Components.ProfileBalanceView;
 import org.telegram.ui.Wallet.ProfileWalletCardDialog;
@@ -407,6 +409,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private FrameLayout avatarContainer2;
     private ProfileActionsView actionsView;
     private MessagesController.SavedMusicList savedMusicList;
+    /** The new profile's music (Profile v2): the island, the pulse, the club, the dance. */
+    private org.telegram.ui.profilemusic.ProfileMusicController musicController;
+    private float clubCardNight;
     private ProfileMusicView musicView;
     private ProfileBalanceView balanceView;
     private AnimatedStatusView animatedStatusView;
@@ -427,6 +432,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private int avatarColor;
     TimerDrawable autoDeleteItemDrawable;
     private ProfileGooeyView avatarGooey;
+    /*
+     * The new design's suck-in into the camera's cutout, as Profile v2's into the island (ProfileCollapse.swift,
+     * ProfileSuctionShape.swift, ProfileSuctionView.swift): the avatar moves straight to the cutout as its circle melts,
+     * a black neck joins them, the photo darkens; no blur. Off: the gooey view's own suck-in, as before.
+     */
+    private ProfileSuctionView suctionView;
+    private boolean islandSuction;
+    private float islandSuctionValue, islandScrollDp, islandCx, islandCy, islandR, islandRestR, legacyAvatarScale;
+    private final RectF islandRect = new RectF();
+    private float islandCorner = -1f;
     private ProfileStoriesView storyView;
     public ProfileGiftsView giftsView;
 
@@ -926,6 +941,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         private final Paint placeholderPaint;
         public boolean drawAvatar = true;
         public float bounceScale = 1f;
+        /** The avatar's scale on the music's beat (Profile v2, ProfileHeaderView.setAvatarBeat), 1 at rest. */
+        public float musicBeatScale = 1f;
+
+        public void setMusicBeatScale(float scale) {
+            if (musicBeatScale != scale) {
+                musicBeatScale = scale;
+                invalidate();
+            }
+        }
 
         private float crossfadeProgress;
         private ImageReceiver animateFromImageReceiver;
@@ -1102,7 +1126,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             }
 
             canvas.save();
-            canvas.scale(bounceScale, bounceScale, thisWidth / 2f, thisHeight / 2f);
+            canvas.scale(bounceScale * musicBeatScale, bounceScale * musicBeatScale, thisWidth / 2f, thisHeight / 2f);
 
             if (shouldDrawBlur) {
                 if (isPulledDown) {
@@ -1592,6 +1616,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private final Paint clubCardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path clubCardPath = new Path();
+
     /** A card of a list over the screen's background: white, or the background through the colour matrix. */
     private void drawBackdropCard(Canvas canvas, View list, RectF rect, float topRadius, float bottomRadius, float alpha) {
         final float colored = getBackdropProgress();
@@ -1608,6 +1635,20 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 view = view.getParent() instanceof View ? (View) view.getParent() : null;
             }
             backdrop.drawSection(canvas, rect, topRadius, bottomRadius, alpha * colored, x + list.getScrollX(), y + list.getScrollY());
+            // in the club the cards take the backdrop as it dims it: half dark at full night (profileClubDimmed)
+            if (clubCardNight > 0f) {
+                clubCardPaint.setColor(Color.BLACK);
+                clubCardPaint.setAlpha(Math.round(255 * 0.5f * Math.min(clubCardNight, 1f) * alpha * colored));
+                AndroidUtilities.rectTmp.set(rect);
+                if (topRadius == bottomRadius) {
+                    canvas.drawRoundRect(AndroidUtilities.rectTmp, topRadius, topRadius, clubCardPaint);
+                } else {
+                    clubCardPath.rewind();
+                    final float[] radii = { topRadius, topRadius, topRadius, topRadius, bottomRadius, bottomRadius, bottomRadius, bottomRadius };
+                    clubCardPath.addRoundRect(AndroidUtilities.rectTmp, radii, Path.Direction.CW);
+                    canvas.drawPath(clubCardPath, clubCardPaint);
+                }
+            }
         }
     }
 
@@ -1737,6 +1778,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             }
             if (musicView != null) {
                 musicView.setButtonColor(btnColor, hasColorById);
+                // the island's progress light: the header's colour at its height (between the centre and the edge)
+                musicView.setIslandHeaderColor(ColorUtils.blendARGB(color1, color2, 0.5f), hasColorById, Theme.isCurrentThemeDark());
             }
             if (buttonsGlass != null) {
                 buttonsGlass.setButtonColor(btnColor, hasColorById);
@@ -1809,6 +1852,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         canvas.save();
                         canvas.clipRect(0, 0, getMeasuredWidth(), y1);
                         backdrop.draw(canvas, progressToGradient);
+                        if (musicController != null && !capturing) {
+                            musicController.drawClub(canvas, 0, 0, getMeasuredWidth(), y1);
+                        }
                         canvas.restore();
                     } else {
                         backgroundPaint.setAlpha((int) (0xFF * progressToGradient));
@@ -2790,6 +2836,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onFragmentDestroy() {
         super.onFragmentDestroy();
+        if (musicController != null) {
+            musicController.release();
+            musicController = null;
+        }
         if (sharedMediaLayout != null) {
             sharedMediaLayout.onDestroy();
         }
@@ -3498,6 +3548,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (colored > 0f) {
                     backdrop.draw(canvas, colored);
+                }
+                // the night club over the backdrop, under the list, the gifts and the photo (ProfileClubLightView)
+                if (musicController != null) {
+                    musicController.drawClub(canvas, 0, 0, getMeasuredWidth(), getMeasuredHeight());
                 }
             }
 
@@ -4301,37 +4355,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (userInfo != null && userInfo.saved_music != null) {
                 musicView.setMusicDocument(userInfo.saved_music);
             }
-            musicView.setOnClickListener(v -> {
-                if (savedMusicList == null) {
-                    if (
-                        MediaController.getInstance().currentSavedMusicList != null &&
-                        MediaController.getInstance().currentSavedMusicList.currentAccount == currentAccount &&
-                        MediaController.getInstance().currentSavedMusicList.dialogId == getDialogId()) {
-                        savedMusicList = MediaController.getInstance().currentSavedMusicList;
-                    } else {
-                        savedMusicList = new MessagesController.SavedMusicList(currentAccount, getDialogId());
-                        if (userInfo != null && userInfo.saved_music != null) {
-                            savedMusicList.setup(userInfo.saved_music);
-                        }
-                    }
+            musicView.setOnClickListener(v -> startProfileMusic(true));
+            if (newDesign) {
+                if (musicController != null) {
+                    musicController.release();
                 }
-                if (!savedMusicList.list.isEmpty()) {
-                    boolean sameList = false;
-                    if (
-                        MediaController.getInstance().currentSavedMusicList != savedMusicList ||
-                        !MediaController.getInstance().isPlayingMessage(savedMusicList.list.get(0))
-                    ) {
-                        MediaController.getInstance().cleanup();
-                    } else {
-                        sameList = true;
-                    }
-                    MediaController.getInstance().currentSavedMusicList = savedMusicList;
-                    MediaController.getInstance().getPlaylist().clear();
-                    MediaController.getInstance().getPlaylist().addAll(savedMusicList.list);
-                    if (!sameList) MediaController.getInstance().playMessage(savedMusicList.list.get(0));
-                    showDialog(new AudioPlayerAlert(getContext(), getResourceProvider()));
-                }
-            });
+                musicController = new org.telegram.ui.profilemusic.ProfileMusicController(currentAccount, new MusicHost());
+                // the island plays inline; only a long press shows the player with its playlist (ProfileMusicHandler.swift)
+                musicView.setIsland(musicController, () -> startProfileMusic(false), () -> startProfileMusic(true));
+            }
 
             actionsView = new ProfileActionsView(context, dp(74));
             setActionsMode();
@@ -6105,6 +6137,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             // the bubbles in front of the avatar: right above it, under the name
             avatarContainer2.addView(giftsFrontLayer, avatarContainer2.indexOfChild(avatarGooey) + 1, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         }
+        if (newDesign) {
+            // over the avatar and the drops, under the name (iOS: the suction's layer lies over the gifts)
+            suctionView = new ProfileSuctionView(context);
+            final int suctionIndex = giftsFrontLayer != null && giftsFrontLayer.getParent() == avatarContainer2 ? avatarContainer2.indexOfChild(giftsFrontLayer) + 1 : avatarContainer2.indexOfChild(avatarGooey) + 1;
+            avatarContainer2.addView(suctionView, suctionIndex, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        }
         updateProfileData(true);
 
         writeButton = new RLottieImageView(context);
@@ -6409,6 +6447,83 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         };
         setupHeaderGlass();
 
+        if (giftsView != null) {
+            // the gifts' drops: a held one goes over the whole screen, each refracts what is behind it
+            giftsView.setHost(new ProfileGiftsView.Host() {
+                @Override
+                public void getOffset(float[] out) {
+                    getGiftsViewOffset(out);
+                }
+
+                @Override
+                public View getScreen() {
+                    return fragmentView;
+                }
+
+                @Override
+                public void captureBackdrop(Canvas canvas, RectF rect) {
+                    if (iBlur3Capture != null) {
+                        iBlur3Capture.capture(canvas, rect);
+                    }
+                    // iOS's lens sees everything under the drop (a backdrop layer): the name, the status and the buttons too;
+                    // the glass's capture leaves them out, so they are drawn over it here
+                    drawViewForLens(canvas, actionBar);
+                    drawViewForLens(canvas, nameTextView);
+                    drawViewForLens(canvas, onlineTextView);
+                    drawViewForLens(canvas, actionsView);
+                    drawViewForLens(canvas, musicView);
+                    drawViewForLens(canvas, balanceView);
+                }
+
+                private final ArrayList<RectF> buttonRects = new ArrayList<>();
+                private final float[] actionsOffset = new float[2];
+
+                @Override
+                public void getGlassSpots(ArrayList<RectF> out, float[] corners) {
+                    // the action buttons' glass (iOS: the buttons' views, pageCoreGlassViews)
+                    if (actionsView == null || !actionsView.isAttachedToWindow()) {
+                        return;
+                    }
+                    buttonRects.clear();
+                    actionsView.getButtonRects(buttonRects);
+                    if (buttonRects.isEmpty()) {
+                        return;
+                    }
+                    getViewOffset(actionsView, actionsOffset);
+                    final float corner = actionsView.getRoundRadius();
+                    for (int i = 0; i < buttonRects.size() && out.size() < corners.length; ++i) {
+                        final RectF r = buttonRects.get(i);
+                        r.offset(actionsOffset[0], actionsOffset[1]);
+                        corners[out.size()] = corner;
+                        out.add(r);
+                    }
+                }
+
+                @Override
+                public float getSpinAreaBottom() {
+                    // the header above the action buttons
+                    if (actionsView == null || !actionsView.isAttachedToWindow() || actionsView.getVisibility() != View.VISIBLE) {
+                        return -1f;
+                    }
+                    buttonRects.clear();
+                    actionsView.getButtonRects(buttonRects);
+                    if (buttonRects.isEmpty()) {
+                        return -1f;
+                    }
+                    getViewOffset(actionsView, actionsOffset);
+                    return actionsOffset[1] + buttonRects.get(0).top;
+                }
+            });
+            final View giftsOverlay = giftsView.getOverlayLayer();
+            if (giftsOverlay != null && fragmentView instanceof ViewGroup) {
+                // over the page but under the navigation's buttons (back, the menu), as iOS: its front container is in the
+                // page's content, the navigation bar above it; over them, a drop passing behind the avatar jumped under them
+                final ViewGroup root = (ViewGroup) fragmentView;
+                final int barIndex = actionBar != null && actionBar.getParent() == root ? root.indexOfChild(actionBar) : -1;
+                root.addView(giftsOverlay, barIndex >= 0 ? barIndex : root.getChildCount(), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            }
+        }
+
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onApplyWindowInsets);
         return fragmentView;
     }
@@ -6685,7 +6800,106 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    /**
+     * Where the avatar goes (profileIslandRect, ProfileCollapse.swift:339-348): the cutout (a round camera hole as its
+     * circle), else a status-bar-high pill just above the screen, so the suck-in runs as over a cutout that never shows;
+     * none in landscape or without the status bar (the avatar rides the page, here the old suck-in).
+     */
+    private boolean computeIsland() {
+        if (avatarGooey == null || listView == null || !actionBar.getOccupyStatusBar() || AndroidUtilities.statusBarHeight <= 0) {
+            return false;
+        }
+        if (avatarGooey.getWidth() > avatarGooey.getHeight()) {
+            return false;
+        }
+        final org.telegram.messenger.NotchInfoUtils.NotchInfo notch = avatarGooey.notchInfo;
+        islandCorner = -1f;
+        if (notch != null) {
+            if (notch.isLikelyCircle) {
+                final float w = notch.bounds.width();
+                islandRect.set(notch.bounds.centerX() - w / 2f, notch.bounds.bottom - w, notch.bounds.centerX() + w / 2f, notch.bounds.bottom);
+            } else {
+                islandRect.set(notch.bounds);
+            }
+        } else {
+            final float w = dpf2(ProfileSuction.PILL_WIDTH_DP);
+            final float cx = listView.getMeasuredWidth() / 2f;
+            islandRect.set(cx - w / 2f, -AndroidUtilities.statusBarHeight, cx + w / 2f, 0);
+        }
+        return true;
+    }
+
+    /**
+     * The scrolled avatar (profileCollapse, ProfileCollapse.swift:195-219): suction over the first 135 pt of scroll, the
+     * centre straight from rest to the island's, the radius (1 − s)^0.85 of the rest's.
+     */
+    /** Where the suck-in begins in the header's pull (0 open, 1 collapsed): the old gooey effect's start. */
+    private static final float LEGACY_SUCTION_START = 0.2f;
+
+    private void layoutIslandSuction(float diff) {
+        islandSuction = newDesign && !isTopic && !openAnimationInProgress && computeIsland();
+        if (!islandSuction) {
+            return;
+        }
+        legacyAvatarScale = avatarScale;
+        final FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) avatarContainer.getLayoutParams();
+        final float side = params.width > 0 ? params.width : dpf2(100);
+        // Android's own timing (the user's choice): the avatar rises and shrinks as before, and the iOS suck-in takes it
+        // only from where the old gooey effect began (its blur from 0.2 of the pull, ProfileGooeyView.setHideProgress).
+        final float pull = 1f - diff;
+        islandSuctionValue = ProfileSuction.ramp(pull, LEGACY_SUCTION_START, 1f);
+        islandScrollDp = islandSuctionValue * ProfileSuction.SUCTION_END_DP;
+        // the avatar's own circle: its scale already holds the 0.96 of the rest (lerp(…, 96, diff) / 100); a second 0.96
+        // shrank it by 4 % and moved it 2 dp down the moment the page moved, under the drops, which seemed to jump up
+        final float legacyR = side * legacyAvatarScale / 2f;
+        final float legacyCx = listView.getMeasuredWidth() / 2f;
+        final float legacyCy = avatarY + side * legacyAvatarScale / 2f;
+        islandRestR = side * 0.96f / 2f;
+        final float s = islandSuctionValue;
+        // from the old motion's circle at the start of the suction, straight on to the island (ProfileCollapse.swift:204-206)
+        islandCx = ProfileSuction.mix(legacyCx, islandRect.centerX(), s);
+        islandCy = ProfileSuction.mix(legacyCy, islandRect.centerY(), s);
+        islandR = legacyR * (float) Math.pow(Math.max(0f, 1f - s), ProfileSuction.RADIUS_EXPONENT);
+        avatarScale = 2f * islandR / side;
+        avatarY = islandCy - islandR;
+    }
+
+    /** The soft copy over the photo and the black neck over it all, this frame (ProfileHeaderView.swift:975-1007). */
+    private void updateIslandSuctionOverlay() {
+        final float corner = islandR * 2f * Math.min(0.5f, getSmallAvatarRoundRadius() / dpf2(100));
+        final float[] shading = new float[3];
+        ProfileSuction.shading(islandSuctionValue, shading);
+        // blurred 12 pt at the rest size, scaled with the avatar
+        avatarGooey.setSoftCopy(shading[2], islandCx, islandCy, islandR, corner, dpf2(12) * (islandRestR > 0 ? islandR / islandRestR : 1f));
+        if (suctionView != null) {
+            final float alpha = searchMode ? 0f : ProfileSuction.overlayAlpha(islandScrollDp, islandSuctionValue);
+            suctionView.set(islandRect, islandCorner, islandCx, islandCy, islandR, corner, islandSuctionValue, alpha);
+        }
+    }
+
     private void updateGooey() {
+        if (avatarGooey == null) {
+            return;
+        }
+        if (islandSuction) {
+            avatarGooey.setIslandMode(true);
+            avatarGooey.setAlpha(1f);
+            // iOS hides the avatar's container once its circle is gone (ProfileHeaderView.swift:946)
+            avatarGooey.setVisibility(islandR < 0.01f ? View.GONE : View.VISIBLE);
+            updateIslandSuctionOverlay();
+            if (storyView != null && playProfileAnimation != 2) {
+                storyView.setAlpha(pullUpProgress > 0 ? lerp(1.0f, 0.0f, ilerp(pullUpProgress, 0, 0.5f)) : 1.0f);
+            }
+            updateHeaderBlur();
+            return;
+        }
+        if (avatarGooey.isIslandMode()) {
+            avatarGooey.setIslandMode(false);
+            avatarGooey.setSoftCopy(0f, 0f, 0f, 0f, 0f, 0f);
+        }
+        if (suctionView != null) {
+            suctionView.hide();
+        }
         float v = Math.min(pullUpProgress, 0.25f) / 0.25f;
         if (isTopic) {
             avatarGooey.setAlpha(1f - v);
@@ -9350,10 +9564,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             }
 
             float h = openAnimationInProgress ? initialAnimationExtraHeight : extraHeight;
+            islandSuction = false;
             if (h > headerExtraHeight || isPulledDown) {
                 expandProgress = Math.max(0f, Math.min(1f, (h - headerExtraHeight) / (listView.getMeasuredWidth() - newTop - getHeaderOnlyExtraHeight())));
                 avatarScale = lerp(96 / 42f, 138 / 42f, Math.min(1f, expandProgress * 3f)) / 100f * 42f;
                 pullUpProgress = 0.0f;
+                if (suctionView != null || avatarGooey != null && avatarGooey.isIslandMode()) {
+                    updateGooey();
+                }
 
                 if (storyView != null) {
                     storyView.invalidate();
@@ -9613,6 +9831,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     final float intoSize = avatarGooey != null ? avatarGooey.getHiddenAvatarSizeDp() : 24f;
                     avatarScale = lerp(intoSize, 96, diff) / 100f;
                     pullUpProgress = 1.0f - diff;
+                    layoutIslandSuction(diff);
                 }
 
                 if (actionsView != null) {
@@ -9627,7 +9846,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     storyView.invalidate();
                 }
                 if (giftsView != null) {
-                    giftsView.setCollapseProgress(diff, openAnimationInProgress);
+                    if (islandSuction) {
+                        giftsView.setSuction(islandSuctionValue, false);
+                    } else {
+                        giftsView.setCollapseProgress(diff, openAnimationInProgress);
+                    }
                 }
                 final float nameScale = openAnimationInProgress ? AndroidUtilities.lerp(getPreviousHeaderTextScale(PREVIOUS_HEADER_TITLE), 1.12f, diff) : 1.0f + 0.12f * diff;
                 if (expandAnimator == null || !expandAnimator.isRunning()) {
@@ -9635,6 +9858,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     avatarContainer.setScaleY(avatarScale);
                     fixAvatarImageInCenter();
                     avatarContainer.setTranslationY((float) Math.ceil(avatarY));
+                    if (islandSuction) {
+                        // straight to the island's centre (ProfileCollapse.swift:204-206), not centred on the page
+                        avatarContainer.setTranslationX(islandCx - islandR);
+                        avatarContainer.setTranslationY(islandCy - islandR);
+                        updateGooey();
+                    }
 //                    if (!openAnimationInProgress) {
 //                        metaball.setVisibility(View.VISIBLE);
 //                        metaball.invalidate();
@@ -9652,7 +9881,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     expandAnimator.removeListener(resetListener);
                     expandAnimator.addListener(resetListener);
                 }
-                final float avatarBottom = (float) Math.floor(endNameY) + (avatarContainer.getHeight() * avatarContainer.getScaleY() + dpf2(8)) * (openAnimationInProgress ? avatarAnimationProgress : diff);
+                // the name rides as before: the island's curve moves only the avatar
+                final float avatarBottom = (float) Math.floor(endNameY) + (avatarContainer.getHeight() * (islandSuction ? legacyAvatarScale : avatarContainer.getScaleY()) + dpf2(8)) * (openAnimationInProgress ? avatarAnimationProgress : diff);
                 nameY = avatarBottom + dp(1.3f) + dp(7) * diff + titleAnimationsYDiff * (1f - avatarAnimationProgress);
                 onlineY = avatarBottom + dp(24) + (float) Math.floor(11 * AndroidUtilities.density) * diff;
                 final float minimizedX = openAnimationInProgress ? (prevAvatarTranslation - dp(109) + dp(48)) : -dpf2(42 + 4);
@@ -10430,6 +10660,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onResume() {
         super.onResume();
+        if (musicController != null) {
+            musicController.setPageVisible(true);
+        }
         if (sharedMediaLayout != null) {
             sharedMediaLayout.onResume();
         }
@@ -10479,6 +10712,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void onPause() {
         super.onPause();
+        if (musicController != null) {
+            musicController.setPageVisible(false);
+        }
         if (undoView != null) {
             undoView.hide(true, 0);
         }
@@ -10501,10 +10737,197 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
     private final float[] giftsOffset = new float[2];
 
+    /**
+     * This peer's saved music from its first track (the island's start), unless it already plays; {@code showPlayer}:
+     * then the player with its playlist.
+     */
+    private void startProfileMusic(boolean showPlayer) {
+        if (savedMusicList == null) {
+            if (
+                MediaController.getInstance().currentSavedMusicList != null &&
+                MediaController.getInstance().currentSavedMusicList.currentAccount == currentAccount &&
+                MediaController.getInstance().currentSavedMusicList.dialogId == getDialogId()) {
+                savedMusicList = MediaController.getInstance().currentSavedMusicList;
+            } else {
+                savedMusicList = new MessagesController.SavedMusicList(currentAccount, getDialogId());
+                if (userInfo != null && userInfo.saved_music != null) {
+                    savedMusicList.setup(userInfo.saved_music);
+                }
+            }
+        }
+        if (!savedMusicList.list.isEmpty()) {
+            boolean sameList = false;
+            if (
+                MediaController.getInstance().currentSavedMusicList != savedMusicList ||
+                !MediaController.getInstance().isPlayingMessage(savedMusicList.list.get(0))
+            ) {
+                // another peer's music, or this one's past its first track picked again: from the first
+                if (musicController == null || musicController.getThisPeerMessage() == null || !showPlayer) {
+                    MediaController.getInstance().cleanup();
+                } else {
+                    sameList = true;
+                }
+            } else {
+                sameList = true;
+            }
+            if (!sameList) {
+                MediaController.getInstance().currentSavedMusicList = savedMusicList;
+                MediaController.getInstance().getPlaylist().clear();
+                MediaController.getInstance().getPlaylist().addAll(savedMusicList.list);
+                MediaController.getInstance().playMessage(savedMusicList.list.get(0));
+            } else if (MediaController.getInstance().isMessagePaused() && !showPlayer) {
+                MediaController.getInstance().playMessage(MediaController.getInstance().getPlayingMessageObject());
+            }
+            if (showPlayer) {
+                showDialog(new AudioPlayerAlert(getContext(), getResourceProvider()));
+            }
+        }
+        if (musicController != null) {
+            musicController.updateSession();
+        }
+    }
+
+    /** What the page gives its music (ProfilePageCore's side of ProfilePageCore+Music.swift). */
+    private class MusicHost implements org.telegram.ui.profilemusic.ProfileMusicController.Host {
+        @Override
+        public long getDialogId() {
+            return ProfileActivity.this.getDialogId();
+        }
+
+        @Override
+        public boolean isColorful() {
+            return topView != null && topView.hasColorById && getBackdropProgress() > 0f;
+        }
+
+        @Override
+        public float[] getBackdropCenter() {
+            if (topView == null || !topView.hasColorById) {
+                return null;
+            }
+            final int c = topView.color1;
+            return new float[] { Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f };
+        }
+
+        @Override
+        public float getExpand() {
+            return giftsView != null ? giftsView.expandProgress : 0f;
+        }
+
+        @Override
+        public boolean isMusicHidden() {
+            // edit mode, search, selection (iOS: isEditing || isSearching || isSelecting)
+            return searchMode || actionBar != null && actionBar.isActionModeShowed() || !isFragmentOpened;
+        }
+
+        @Override
+        public boolean isAvatarLent() {
+            return isPulledDown;
+        }
+
+        @Override
+        public org.telegram.ui.Stars.ProfileGiftsView getGifts() {
+            return giftsView != null && giftsView.getVisibility() == View.VISIBLE ? giftsView : null;
+        }
+
+        @Override
+        public void getGiftsOffset(float[] out) {
+            getGiftsViewOffset(out);
+        }
+
+        @Override
+        public void setAvatarBeat(float scale) {
+            if (avatarImage != null) {
+                avatarImage.setMusicBeatScale(scale);
+            }
+        }
+
+        @Override
+        public void invalidateClub() {
+            if (fragmentView != null) {
+                fragmentView.invalidate();
+            }
+            if (topView != null) {
+                topView.invalidate();
+            }
+            // the cards take the backdrop as the club dims it, re-drawn when the night moves (ProfilePageCore+Music.swift:172-182)
+            final float night = (float) musicController.getNight();
+            if (Math.abs(night - clubCardNight) >= 0.01f || night == 0f && clubCardNight != 0f) {
+                clubCardNight = night;
+                if (listView != null) {
+                    listView.invalidate();
+                    for (int i = 0; i < listView.getChildCount(); ++i) {
+                        listView.getChildAt(i).invalidate();
+                    }
+                }
+                if (sharedMediaLayout != null) {
+                    sharedMediaLayout.invalidatePagesBackground();
+                }
+            }
+        }
+
+        @Override
+        public void onMusicSessionChanged() {
+            if (musicView != null) {
+                musicView.onMusicSessionChanged();
+            }
+        }
+
+        @Override
+        public boolean isReduceMotion() {
+            return org.telegram.ui.profilemusic.ProfileMusicController.isReduceMotion(ApplicationLoader.applicationContext);
+        }
+    }
+
     /** The gifts' view in the screen's coordinates (the fragment's view). */
     private void getGiftsViewOffset(float[] out) {
+        getViewOffset(giftsView, out);
+    }
+
+    /** A view's origin in fragmentView's coordinates (its translations and its parents' scrolls included). */
+    private final ArrayList<View> lensViewChain = new ArrayList<>();
+
+    /** A view as it shows on the screen's view (its parents' places, transforms and alpha), for the drops' lens. */
+    private void drawViewForLens(Canvas canvas, View target) {
+        if (target == null || fragmentView == null || !target.isAttachedToWindow()) {
+            return;
+        }
+        lensViewChain.clear();
+        float alpha = 1f;
+        View view = target;
+        while (view != null && view != fragmentView) {
+            if (view.getVisibility() != View.VISIBLE) {
+                return;
+            }
+            alpha *= view.getAlpha();
+            lensViewChain.add(view);
+            if (!(view.getParent() instanceof View)) {
+                return;
+            }
+            view = (View) view.getParent();
+        }
+        if (view != fragmentView || alpha <= 0f) {
+            return;
+        }
+        final int count = canvas.save();
+        for (int i = lensViewChain.size() - 1; i >= 0; --i) {
+            final View v = lensViewChain.get(i);
+            final View parent = (View) v.getParent();
+            canvas.translate(v.getLeft() - parent.getScrollX(), v.getTop() - parent.getScrollY());
+            final android.graphics.Matrix m = v.getMatrix();
+            if (!m.isIdentity()) {
+                canvas.concat(m);
+            }
+        }
+        if (alpha < 1f) {
+            canvas.saveLayerAlpha(0, 0, target.getWidth(), target.getHeight(), (int) (255 * alpha));
+        }
+        target.draw(canvas);
+        canvas.restoreToCount(count);
+    }
+
+    private void getViewOffset(View target, float[] out) {
         float x = 0, y = 0;
-        View view = giftsView;
+        View view = target;
         while (view != null && view != fragmentView) {
             x += view.getX();
             y += view.getY();
@@ -10524,7 +10947,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (giftsView != null && event != null) {
             // a horizontal swipe round the avatar turns the gifts
             getGiftsViewOffset(giftsOffset);
-            if (giftsView.isInSpinArea(event.getX() - giftsOffset[0], event.getY() - giftsOffset[1])) {
+            final float gx = event.getX() - giftsOffset[0], gy = event.getY() - giftsOffset[1];
+            if (giftsView.isInSpinArea(gx, gy) || giftsView.canGrab(gx, gy) || giftsView.isSpinning()) {
                 return false;
             }
         }

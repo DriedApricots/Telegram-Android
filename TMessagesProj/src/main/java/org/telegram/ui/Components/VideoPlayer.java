@@ -1622,6 +1622,24 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         this.audioVisualizerDelegate = audioVisualizerDelegate;
     }
 
+    /**
+     * The decoded PCM as the player's tee sees it, before the speed's processing, on the playback thread: the profile's
+     * music analysis (Profile v2, org.telegram.ui.profilemusic). Only with an audio visualizer delegate (the music player).
+     */
+    public interface AudioFeatureSink {
+        /** The stream starts over (a prepare, a seek): its format; C.ENCODING_PCM_16BIT or C.ENCODING_PCM_FLOAT. */
+        void onFlush(int sampleRateHz, int channelCount, int encoding);
+
+        /** The next PCM; the buffer's position must be left as it is. */
+        void onBuffer(ByteBuffer buffer);
+    }
+
+    private volatile AudioFeatureSink audioFeatureSink;
+
+    public void setAudioFeatureSink(AudioFeatureSink sink) {
+        audioFeatureSink = sink;
+    }
+
     public int getBufferedPercentage() {
         return isStreaming ? (player != null ? player.getBufferedPercentage() : 0) : 100;
     }
@@ -1859,7 +1877,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
         @Override
         public void flush(int sampleRateHz, int channelCount, int encoding) {
-
+            final AudioFeatureSink featureSink = audioFeatureSink;
+            if (featureSink != null) {
+                featureSink.onFlush(sampleRateHz, channelCount, encoding);
+            }
         }
 
 
@@ -1867,6 +1888,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
         @Override
         public void handleBuffer(ByteBuffer buffer) {
+            final AudioFeatureSink featureSink = audioFeatureSink;
+            if (featureSink != null && buffer != AudioProcessor.EMPTY_BUFFER && buffer.hasRemaining()) {
+                featureSink.onBuffer(buffer);
+            }
             if (audioVisualizerDelegate == null) {
                 return;
             }

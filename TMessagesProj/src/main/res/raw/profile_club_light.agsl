@@ -1,0 +1,56 @@
+// The night club (ProfileClubLight.metal, the prototype's `liquid::club` / `clubLight`, Blob.metal:805-843), ported from
+// Telegram-iOS Profile v2. Over the backdrop, under the gifts and the photo: the backdrop dims by `club · (0.5 − 0.14 ·
+// bass)` (the alpha), each drop throws a pool of its colour 2.6 times its radius wide, and on the beat the drops' mixed
+// colour flashes behind the avatar. Premultiplied, drawn SRC_OVER: the light adds, the alpha darkens what is under it.
+// Units: `density` px a point; `avatar` x, y (px of the canvas), radius (pt); `drops` seven numbers a drop: x, y (px of the
+// canvas), radius (pt), r, g, b, glow; `count` numbers used.
+
+uniform float density;
+uniform float3 avatar;
+uniform float club;
+uniform float beat;
+uniform float bass;
+uniform float3 fallback;
+uniform float drops[112];
+uniform float count;
+
+half4 main(float2 fc) {
+    float2 screen = fc / density;
+    // Half dark; a third less on the bass.
+    float dim = club * (0.5 - 0.14 * bass);
+    float3 light = float3(0.0);
+    float3 mixed = float3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 16; i++) {
+        if (float(i * 7 + 6) >= count) {
+            continue;
+        }
+        float2 p = float2(drops[i * 7], drops[i * 7 + 1]) / density;
+        float rr = drops[i * 7 + 2];
+        if (rr < 0.5) {
+            continue;
+        }
+        float3 tint = float3(drops[i * 7 + 3], drops[i * 7 + 4], drops[i * 7 + 5]);
+        mixed += tint;
+        total += 1.0;
+        float reach = rr * 2.6;
+        float2 dp = screen - p;
+        float far = dot(dp, dp);
+        if (far > 9.0 * reach * reach) {
+            continue;
+        }
+        float lit = drops[i * 7 + 6];
+        light += tint * exp(-far / (reach * reach)) * (0.1 + 0.32 * lit);
+    }
+    mixed = total > 0.0 ? mixed / total : fallback;
+    float r = distance(screen, avatar.xy / density) / max(avatar.z, 1.0);
+    if (beat > 0.001 && r < 8.0) {
+        light += mixed * exp(-r * r * 0.2) * 0.22 * beat;
+    }
+    float3 color = light * club;
+    // The 8-bit banding of a dark wash: the macOS path's dither, on every device here (a phone's panel bands too).
+    float2 pixel = floor(fc);
+    float noise = fract(sin(dot(pixel, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    color = max(color + noise / 255.0, 0.0);
+    return half4(half3(color), half(dim));
+}

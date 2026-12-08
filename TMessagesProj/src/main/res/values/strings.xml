@@ -5011,6 +5011,7 @@
     <string name="AccDescrTagMessage">Edit Message Tag</string>
     <string name="AccActionPlay">Play</string>
     <string name="AccActionPause">Pause</string>
+    <string name="ProfileMusicShowPlaylist">Show Playlist</string>
     <string name="AccActionResume">Resume</string>
     <string name="AccActionOnceActivate">Activate Play Once</string>
     <string name="AccActionOnceDeactivate">Deactivate Play Once</string>

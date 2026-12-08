@@ -152,8 +152,75 @@ public class ProfileGooeyView extends FrameLayout {
         impl.onSizeChanged(w, h);
     }
 
+    /*
+     * The island mode (Profile v2's suck-in, ProfileHeaderView.swift:975-982): no gooey and no blur on the avatar; only
+     * its soft copy (blurred 12 pt, 45 % black, F §3.7's `Art.avatarSoft`) fades in over it. The black outline and the
+     * darkening are ProfileSuctionView's, over the drops.
+     */
+    private boolean islandMode;
+    private float softAlpha, softCx, softCy, softR, softCorner, softBlur;
+    private final Path softClip = new Path();
+    private RenderNode softNode;
+    private float softNodeBlur = -1f;
+
+    public void setIslandMode(boolean islandMode) {
+        if (this.islandMode != islandMode) {
+            this.islandMode = islandMode;
+            invalidate();
+        }
+    }
+
+    public boolean isIslandMode() {
+        return islandMode;
+    }
+
+    /** The soft copy over the avatar's circle (px): its alpha, the circle, its corner and the blur (px). */
+    public void setSoftCopy(float alpha, float cx, float cy, float r, float corner, float blur) {
+        softAlpha = alpha;
+        softCx = cx;
+        softCy = cy;
+        softR = r;
+        softCorner = corner;
+        softBlur = blur;
+        invalidate();
+    }
+
+    private void drawSoftCopy(Canvas canvas) {
+        if (softAlpha <= 0f || softR <= 0.5f || getChildCount() == 0) {
+            return;
+        }
+        softClip.rewind();
+        ProfileSuction.addRoundedRect(softClip, softCx - softR, softCy - softR, softCx + softR, softCy + softR, softCorner);
+        canvas.save();
+        canvas.clipPath(softClip);
+        canvas.saveLayerAlpha(softCx - softR, softCy - softR, softCx + softR, softCy + softR, Math.round(255 * Math.min(1f, softAlpha)));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canvas.isHardwareAccelerated()) {
+            if (softNode == null) {
+                softNode = new RenderNode("avatarSoft");
+            }
+            final float blur = Math.max(0.5f, softBlur);
+            if (Math.abs(softNodeBlur - blur) > 0.25f) {
+                softNodeBlur = blur;
+                softNode.setRenderEffect(RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.DECAL));
+            }
+            softNode.setPosition(0, 0, getWidth(), getHeight());
+            final Canvas c = softNode.beginRecording();
+            drawChild(c, getChildAt(0), getDrawingTime());
+            softNode.endRecording();
+            canvas.drawRenderNode(softNode);
+        }
+        canvas.drawColor(0x73000000);
+        canvas.restore();
+        canvas.restore();
+    }
+
     @Override
     public void draw(@NonNull Canvas canvas) {
+        if (islandMode) {
+            super.draw(canvas);
+            drawSoftCopy(canvas);
+            return;
+        }
         if (!enabled) {
             super.draw(canvas);
             return;

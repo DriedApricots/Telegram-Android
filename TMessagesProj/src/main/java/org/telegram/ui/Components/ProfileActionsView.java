@@ -241,9 +241,30 @@ public class ProfileActionsView extends View {
         return (w - betweenPadding * (activeCount - 1) - xpadding * 2f) / activeCount;
     }
 
+    /** How much the buttons showed when last drawn (their glass's opacity), for {@link #getButtonRects}. */
+    private float lastButtonsAlpha;
+
+    /**
+     * The buttons as last drawn, in this view's coordinates (their glass, scaled as drawn), for the profile's gifts: a drop
+     * nearby lights a button's edge. None while they are hidden.
+     */
+    public void getButtonRects(java.util.List<RectF> out) {
+        if (lastButtonsAlpha <= 0.01f || getVisibility() != VISIBLE || getAlpha() <= 0.01f) {
+            return;
+        }
+        for (int i = 0, c = actions.size(); i < c; i++) {
+            final Action action = actions.get(i);
+            if (action.isDeleted || action.getAlpha() <= 0.01f) continue;
+            final RectF rect = new RectF(action.rect);
+            rect.inset(rect.width() / 2.0f * (1.0f - action.getScale()), rect.height() / 2.0f * (1.0f - action.getScale()));
+            out.add(rect);
+        }
+    }
+
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
         glassUsed = 0;
+        lastButtonsAlpha = 0f;
         if (clipHeight >= 0f) {
             final float bottom = clipHeight - getY();
             if (bottom <= 0) {
@@ -292,6 +313,7 @@ public class ProfileActionsView extends View {
             hideUnusedGlass();
             return;
         }
+        lastButtonsAlpha = alphaFraction1;
 
         for (int i = 0; i < c; i++) {
             Action action = actions.get(i);

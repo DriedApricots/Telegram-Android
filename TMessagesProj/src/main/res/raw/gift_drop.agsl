@@ -1,0 +1,249 @@
+// A gift's glass drop, ported from Telegram-iOS Profile v2 (ProfileScreen/MetalResources/ProfileGiftDrop.metal): the
+// breathing liquid edge (profileGift::drop), the haze of the gift's colour (smoke), the halo and glow, the snow globe's
+// stars (the gift's pattern symbol, stars()) behind the gift (the body, profileGiftDropBodyFragment, under the gift's
+// sticker) and before it with the glass over it (the front, profileGiftDropFrontFragment: a thin rim lit from the top
+// left, the groove, the glint, the oval specular, the bounce, the fresnel, the shade below). One shader, `layer` 0 = body,
+// 1 = front. Units: the drop's surface pixels, its centre at (0, 0), drawn scaled; `density` = surface pixels per point,
+// so the iOS point sizes stay the same; `pixel` = surface pixels per screen pixel (the antialiasing, iOS fwidth).
+// Writes premultiplied colour. GiftDropShader appends gift_drop_lens.agsl to everything before the marker below.
+
+uniform float radius;
+uniform float density;
+uniform float pixel;
+uniform float time;
+uniform float flow;
+uniform float wobble;
+uniform float2 pull;
+uniform float2 squash;
+
+float hash(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + float2(1, 0)), u.x), mix(hash(i + float2(0, 1)), hash(i + float2(1, 1)), u.x), u.y);
+}
+
+float fbm(float2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    for (int k = 0; k < 3; k++) {
+        sum += amp * noise(p);
+        // Metal's float2x2(1.6, 1.2, -1.2, 1.6) is column-major: (1.6 x − 1.2 y, 1.2 x + 1.6 y)
+        p = float2(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + float2(1.7, 9.2);
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+// The edge's breathing by angle (Blob.metal:62-68).
+float edgeShape(float a, float phase, float wob) {
+    float k = 0.050 * sin(2.0 * a + 0.90 * phase)
+            + 0.032 * sin(3.0 * a - 1.30 * phase + 1.0)
+            + 0.008 * sin(4.0 * a + 1.70 * phase + 2.0);
+    return 1.0 + wob * k;
+}
+
+// The drop's shape at a point (ProfileGiftDrop.metal:95-129): stretched along the pull, a neighbour's dent, the breathing
+// edge; the distance to the edge in pixels, so the rim stays a pixel however it is pulled.
+// Out: sp (the point in the drop's frame), rho, r, side, stretch.
+float shape(float2 q, out float2 sp, out float rho, out float r, out float2 side, out float stretch) {
+    float pullLength = length(pull);
+    float2 way = pullLength > 0.01 ? pull / pullLength : float2(1.0, 0.0);
+    side = float2(-way.y, way.x);
+    stretch = min(pullLength / radius, 0.8);
+    float follow = 0.45;
+    float along = 1.0 + 0.7 * stretch;
+    float across = 1.0 + 0.3 * stretch;
+    float u = (dot(q, way) - follow * pullLength) / radius;
+    float ur = u / along;
+    ur -= 0.12 * stretch * ur * ur;
+    float vr = dot(q, side) / radius * across;
+    sp = (ur * way + vr * side) * radius;
+    float ju = (1.0 - 0.24 * stretch * ur) / along;
+    float jv = across;
+    float dent = length(squash);
+    if (dent > 0.001) {
+        float2 toward = squash / dent;
+        float bump = smoothstep(0.2, 1.0, dot(sp, toward) / radius);
+        sp += toward * radius * dent * (1.6 * bump) - sp * dent * 0.25;
+    }
+    float len = length(sp);
+    r = radius * edgeShape(atan(sp.y, sp.x), flow, wobble);
+    float2 n = len > 1e-3 ? sp / len : float2(0.0, -1.0);
+    float grad = max(length(float2(dot(n, way) * ju, dot(n, side) * jv)), 0.3);
+    rho = clamp(len / r, 0.0, 1.0);
+    return (len - r) / grad;
+}
+
+// ---- body and front ----
+
+uniform float layer;
+uniform float dim;
+uniform float fill;
+uniform float glow;
+layout(color) uniform half4 tint;
+// The snow globe's stars (ProfileGiftSparkles.packed): eight numbers a star, `starCount` numbers used; the pattern's
+// atlas (ProfileGiftSymbolAtlas, 118 × 64 px) when `hasIcon`; `levelScale` screen pixels per surface pixel.
+uniform float stars[128];
+uniform float starCount;
+uniform float hasIcon;
+uniform float levelScale;
+uniform shader icon;
+
+// Antialiased inside of the edge: a screen pixel either way (iOS edgeCoverage, fwidth).
+float coverage(float d) {
+    float width = max(pixel, 1e-4);
+    return 1.0 - smoothstep(-width, width, d);
+}
+
+// The haze at a point: how much, and its shade (liquid::smoke).
+float smoke(float2 p, float rho, float3 t, out float3 color) {
+    float2 uv = p / radius;
+    float drift = flow * 0.35;
+    float2 warp = float2(fbm(uv * 1.7 + float2(0.0, drift)), fbm(uv * 1.7 + float2(5.2, -drift)));
+    float cloud = smoothstep(0.35, 0.80, fbm(uv * 2.2 + warp * 1.5 - drift * 0.6));
+    color = mix(t, mix(t, float3(1.0), 0.18), warp.y);
+    float rim = smoothstep(0.30, 1.0, rho);
+    return clamp(pow(rim, 1.6) * 0.75 + cloud * (0.30 + 0.45 * rho), 0.0, 1.0);
+}
+
+// The snow globe's stars, behind (layerOf 0) or before (1) the gift (liquid::stars, ProfileGiftDrop.metal:146-180): the
+// symbol's white silhouette from the atlas over a soft halo of the gift's colour.
+half4 starsAt(float2 e, float3 t, float layerOf) {
+    half4 outColor = half4(0.0);
+    for (int i = 0; i < 16; i++) {
+        if (float(i * 8) >= starCount) {
+            continue;
+        }
+        if ((stars[i * 8 + 7] > 0.5 ? 1.0 : 0.0) != layerOf) {
+            continue;
+        }
+        float size = stars[i * 8 + 2];
+        float2 d = e - float2(stars[i * 8], stars[i * 8 + 1]);
+        float reach = size * 1.3;
+        if (size <= 0.0 || abs(d.x) > reach || abs(d.y) > reach) {
+            continue;
+        }
+        float h = clamp(1.0 - length(d) / reach, 0.0, 1.0);
+        float haloA = stars[i * 8 + 6] * h * h;
+        float cs = stars[i * 8 + 3];
+        float sn = stars[i * 8 + 4];
+        float2 local = float2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y) / size + 0.5;
+        float iconA = 0.0;
+        if (hasIcon > 0.5 && local.x > 0.0 && local.y > 0.0 && local.x < 1.0 && local.y < 1.0) {
+            float px = size * levelScale;
+            float levelSize = px > 32.0 ? 64.0 : (px > 16.0 ? 32.0 : 16.0);
+            float levelX = px > 32.0 ? 0.0 : (px > 16.0 ? 66.0 : 100.0);
+            float2 texel = 0.5 + local * (levelSize - 1.0);
+            iconA = float(icon.eval(float2(levelX + texel.x, texel.y)).a) * stars[i * 8 + 5];
+        }
+        half4 star = half4(half3(t * haloA), half(haloA));
+        star = half4(half(iconA)) + star * half(1.0 - iconA);
+        outColor = star + outColor * (1.0 - star.a);
+    }
+    return outColor;
+}
+
+// Where the stars are seen: they float with the gift, as its middle does (glassFront, Blob.metal:395-405).
+float2 starSpace(float2 q, float2 sp, float rho, float2 side, float stretch) {
+    float2 e = q - pull * 0.45;
+    e += side * dot(e, side) * 0.1 * stretch;
+    e *= 0.98 + 0.02 * rho * rho;
+    e += float2(sin(sp.y / radius * 2.8 + time * 1.1), cos(sp.x / radius * 2.5 + time * 0.9)) * radius * 0.01;
+    return e;
+}
+
+// The drop's body (ProfileGiftDrop.metal:185-246): the haze, the shade behind the avatar, the glow, the halo, and the
+// stars behind the gift.
+half4 body(float2 q, float3 t) {
+    float2 sp; float rho; float r; float2 side; float stretch;
+    float d = shape(q, sp, rho, r, side, stretch);
+    float inside = coverage(d);
+    float haloWidth = clamp(radius / density * 0.12, 2.0, 4.5) * density;
+    if (d > haloWidth * 5.0) {
+        return half4(0.0);
+    }
+    float halo = exp(-max(d, 0.0) / (haloWidth * (1.0 + 1.2 * glow))) * (0.18 + 0.18 * glow) * (1.0 - inside);
+    if (inside <= 0.0) {
+        return half4(half3(t * halo), half(halo));
+    }
+    float3 smokeColor;
+    float amount = smoke(sp, rho, t, smokeColor);
+    // The scene behind mixed towards the smoke, then shaded behind the avatar, as an overlay over the scene.
+    float a = min(amount * 0.9 * fill, 0.95);
+    float3 color = smokeColor * a * (1.0 - dim);
+    float alpha = 1.0 - (1.0 - a) * (1.0 - dim);
+    // The liquid glows with its own colour, thicker at the middle.
+    color += smokeColor * glow * (0.07 + 0.11 * (1.0 - rho * rho));
+
+    // The stars behind the gift; the smoke before the gift veils them a little.
+    half4 back = starsAt(starSpace(q, sp, rho, side, stretch), t, 0.0);
+    float veil = min(amount * 0.45 * fill, 0.7);
+    float3 backRgb = mix(float3(back.rgb), smokeColor * float(back.a), veil);
+    color = backRgb + color * (1.0 - float(back.a));
+    alpha = float(back.a) + alpha * (1.0 - float(back.a));
+
+    float3 bodyColor = color * inside + t * halo;
+    float bodyAlpha = alpha * inside + halo;
+    return half4(half3(bodyColor), half(bodyAlpha));
+}
+
+// The drop's front, over the gift's sticker (ProfileGiftDrop.metal:251-317): the stars before the gift, the glass in
+// points, the shade below and the glow.
+half4 front(float2 q, float3 t) {
+    float2 sp; float rho; float r; float2 side; float stretch;
+    float d = shape(q, sp, rho, r, side, stretch);
+    float inside = coverage(d);
+    if (inside <= 0.0) {
+        return half4(0.0);
+    }
+    half4 frontStars = starsAt(starSpace(q, sp, rho, side, stretch), t, 1.0);
+    float giftAlpha = float(frontStars.a);
+
+    float3 smokeColor;
+    float amount = smoke(sp, rho, t, smokeColor);
+    float3 bodyTint = mix(float3(frontStars.rgb), smokeColor * giftAlpha, min(amount * 0.45 * fill, 0.7));
+
+    // The glass, its sizes in points as on iOS.
+    float e = max(-d, 0.0) / density;
+    float pr = r / density;
+    float2 p = sp / density;
+    float held = clamp(fill - 1.0, 0.0, 1.0);
+    float2 dir = normalize(p + float2(0.0, -1e-4));
+    float lit = clamp(dot(dir, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5, 0.0, 1.0);
+    lit *= lit;
+    float width = mix(clamp(radius / density * 0.06, 1.3, 2.2), 2.0, held);
+    float rimMid = width * 0.5;
+    float rimProfile = smoothstep(0.0, rimMid, e) * (1.0 - smoothstep(rimMid, rimMid + width, e));
+    float rim = rimProfile * (0.06 + 0.2 * lit) * (1.0 - 0.35 * held);
+    float groove = smoothstep(width * 0.5, width, e) * (1.0 - smoothstep(width, width * 2.7, e));
+    float glint = smoothstep(width * 0.7, width * 1.3, e) * (1.0 - smoothstep(width * 1.3, width * 3.0, e)) * lit * lit * 0.1 * (1.0 - 0.6 * held);
+    float2 hq = p - float2(-0.42, -0.55) * pr;
+    hq = float2(hq.x * 0.8 + hq.y * 0.6, -hq.x * 0.6 + hq.y * 0.8);
+    hq.x /= 1.5;
+    float hr = clamp(pr * 0.1, 1.8, mix(5.0, 3.5, held));
+    float spec = exp(-dot(hq, hq) / (hr * hr)) * mix(0.22, 0.14, held);
+    float2 bq = p - float2(0.42, 0.52) * pr;
+    float br = clamp(pr * 0.22, 3.0, 10.0);
+    float bounce = exp(-dot(bq, bq) / (br * br)) * 0.05;
+    float fres = exp(-e / 5.0) * 0.06 * (1.0 - 0.5 * held);
+    float shine = rim + glint + spec + bounce + fres;
+    float shade = 0.1 * rho * rho * clamp(dot(dir, float2(0.45, 0.89)), 0.0, 1.0) + 0.05 * groove * (1.0 - 0.6 * lit);
+
+    float3 color = (bodyTint + shine) * (1.0 - dim);
+    color += t * glow * (0.18 * exp(-rho * rho * 2.5) + 0.04) * (1.0 - 0.7 * giftAlpha);
+    float colorAlpha = max(color.r, max(color.g, color.b));
+    float alpha = max(colorAlpha, 1.0 - (1.0 - giftAlpha) * (1.0 - shade));
+    return half4(half3(color * inside), half(alpha * inside));
+}
+
+half4 main(float2 q) {
+    float3 t = float3(tint.rgb);
+    return layer < 0.5 ? body(q, t) : front(q, t);
+}

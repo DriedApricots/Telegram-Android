@@ -1,0 +1,31 @@
+// The drop's lens, ported from Telegram-iOS Profile v2 (ProfileGiftDrop.metal, profileGiftLensMapFragment and
+// profileGiftLensMaskFragment): what is behind the drop, seen through it. The middle magnifies, towards the rim the
+// backdrop is pulled in from further out and squeezed into a ring, and the liquid sways it a little
+// (profileGiftLensProfile: 1 − magnification·(1 − ρ²) + rimPull·ρ⁴). Masked by the drop's shape.
+// Appended by GiftDropShader to gift_drop.agsl's shape functions (everything before its body-and-front marker), for a RenderEffect whose input
+// `img` is the backdrop: `center` is the drop's centre in the backdrop's pixels, `scale` the drop's size over its surface
+// (the shape works at `radius`, the surface's), so the shift is in the backdrop's pixels.
+
+uniform shader img;
+uniform float2 center;
+uniform float scale;
+uniform float magnification;
+uniform float rimPull;
+
+half4 main(float2 fc) {
+    float2 q = (fc - center) / scale;
+    float2 sp; float rho; float r; float2 side; float stretch;
+    float d = shape(q, sp, rho, r, side, stretch);
+    float inside = 1.0 - smoothstep(-0.75 / scale, 0.75 / scale, d);
+    if (inside <= 0.0) {
+        return half4(0.0);
+    }
+    float rr = min(rho, 1.0);
+    float lens = 1.0 - magnification * (1.0 - rr * rr) + rimPull * pow(rr, 4.0);
+    float2 uv = sp / radius;
+    float2 sway = float2(sin(uv.y * 2.6 + time * 0.9), cos(uv.x * 2.3 - time * 0.8)) * radius * 0.02 * (0.3 + 0.7 * rr);
+    // Half the map's shift: the user compared it with iOS, where the displacement filter moves a point by
+    // (map − 0.5)·amount of the map's 0.5 − 0.5·shift/amount, so half the shift the map encodes.
+    float2 shift = (sp * (lens - 1.0) + sway) * scale * 0.5;
+    return img.eval(fc + shift) * half(inside);
+}

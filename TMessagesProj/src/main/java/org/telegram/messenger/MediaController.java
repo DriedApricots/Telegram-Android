@@ -1199,6 +1199,21 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     private boolean currentAspectRatioFrameLayoutReady;
 
     public MessagesController.SavedMusicList currentSavedMusicList;
+
+    /** The profile's music analysis (Profile v2): handed the music player's PCM, this player's and the next ones'. */
+    private VideoPlayer.AudioFeatureSink audioFeatureSink;
+
+    public void setAudioFeatureSink(VideoPlayer.AudioFeatureSink sink) {
+        audioFeatureSink = sink;
+        if (audioPlayer != null) {
+            audioPlayer.setAudioFeatureSink(sink);
+        }
+    }
+
+    /** The music player's position (ms), what is heard; -1 without one. */
+    public long getAudioPlayerPosition() {
+        return audioPlayer != null ? audioPlayer.getCurrentPosition() : -1;
+    }
     private ArrayList<MessageObject> playlist = new ArrayList<>();
     private HashMap<Integer, MessageObject> playlistMap = new HashMap<>();
     private ArrayList<MessageObject> shuffledPlaylist = new ArrayList<>();
@@ -3950,6 +3965,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     public void onRenderedFirstFrame() {
                     }
                 });
+                audioPlayer.setAudioFeatureSink(audioFeatureSink);
                 audioPlayer.setAudioVisualizerDelegate(new VideoPlayer.AudioVisualizerDelegate() {
                     @Override
                     public void onVisualizerUpdate(boolean playing, boolean animate, float[] values) {
