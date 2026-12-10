@@ -1,6 +1,7 @@
 package org.telegram.ui;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
+import static org.telegram.messenger.AndroidUtilities.dpf2;
 import static org.telegram.messenger.AndroidUtilities.replaceSingleTag;
 import static org.telegram.messenger.LocaleController.formatString;
 import static org.telegram.messenger.LocaleController.getString;
@@ -21,6 +22,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ConfigurationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.RectF;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
@@ -117,6 +119,8 @@ import org.telegram.ui.Components.LinkSpanDrawable;
 import org.telegram.ui.Components.Paint.PersistColorPalette;
 import org.telegram.ui.Gifts.GiftRecipientSheet;
 import org.telegram.ui.Components.ProfileGooeyView;
+import org.telegram.ui.Components.ProfileSuctionView;
+import org.telegram.ui.Components.ProfileSuction;
 import org.telegram.ui.Components.RadialProgressView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
@@ -395,6 +399,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         avatarContainer.setPivotY(0);
         avatarGooey.addView(avatarContainer, LayoutHelper.createFrame(90, 90, Gravity.TOP | Gravity.LEFT));
         contentView.addView(avatarGooey, contentView.indexOfChild(listView) + 1, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        if (SharedConfig.profileNewDesign) {
+            // the iOS suck-in into the island, the same as the profile's (ProfileActivity.layoutIslandSuction)
+            suctionView = new ProfileSuctionView(context);
+            contentView.addView(suctionView, contentView.indexOfChild(avatarGooey) + 1, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        }
 
         avatarDrawable = new AvatarDrawable();
         avatarView = new BackupImageView(context);
@@ -639,7 +648,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         if (view != fragmentView || !avatarTouchView.isAttachedToWindow() || avatarTouchView.getHeight() == 0) {
             if (avatarHideShown != 0) {
                 avatarHideShown = 0;
+                avatarGooey.setIslandMode(false);
                 avatarGooey.setHideProgress(1f);
+                if (suctionView != null) {
+                    suctionView.hide();
+                }
                 cameraButton.setAlpha(0f);
             }
             return;
@@ -664,6 +677,20 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         avatarHideScale = scale;
         avatarHideShown = shown;
         avatarGooey.setAlpha(alpha);
+        if (layoutIslandSuction(1f - shown, avatarGooey.getWidth() / 2f, centerY, size * scale / 2f, alpha)) {
+            // the avatar and the camera button follow the circle on its way into the island
+            final float islandScale = 2f * islandR / size;
+            avatarContainer.setScaleX(islandScale);
+            avatarContainer.setScaleY(islandScale);
+            avatarContainer.setTranslationX(islandCx - islandR);
+            avatarContainer.setTranslationY(islandCy - islandR);
+            cameraButton.setAlpha(alpha * MathUtils.clamp(AndroidUtilities.ilerp(shown, 0.75f, 1f), 0f, 1f));
+            cameraButton.setScaleX(islandScale);
+            cameraButton.setScaleY(islandScale);
+            cameraButton.setTranslationX(islandCx - islandR + dp(60) * islandScale);
+            cameraButton.setTranslationY(islandCy - islandR + dp(60) * islandScale);
+            return;
+        }
         avatarContainer.setScaleX(scale);
         avatarContainer.setScaleY(scale);
         avatarContainer.setTranslationX(translationX);
@@ -674,6 +701,63 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         cameraButton.setTranslationX(translationX + dp(60) * scale);
         cameraButton.setTranslationY(centerY - size * scale / 2f + dp(60) * scale);
         avatarGooey.setHideProgress(1f - shown);
+    }
+
+    private ProfileSuctionView suctionView;
+    private final RectF islandRect = new RectF();
+    private float islandCx, islandCy, islandR;
+
+    /**
+     * The iOS suck-in (ProfileActivity.layoutIslandSuction, ProfileCollapse.swift:195-219): from 0.2 of the pull the
+     * avatar's circle goes straight to the island's centre, radius (1 − s)^0.85, under the black neck. False where
+     * there is no island (landscape, no status bar, old design): the old gooey hide is used then.
+     */
+    private boolean layoutIslandSuction(float pull, float legacyCx, float legacyCy, float legacyR, float alpha) {
+        final boolean island = suctionView != null && computeIsland() && !(searchItem != null && searchItem.isSearchFieldVisible2());
+        if (!island) {
+            if (avatarGooey.isIslandMode()) {
+                avatarGooey.setIslandMode(false);
+                avatarGooey.setSoftCopy(0f, 0f, 0f, 0f, 0f, 0f);
+            }
+            if (suctionView != null) {
+                suctionView.hide();
+            }
+            return false;
+        }
+        final float s = ProfileSuction.ramp(pull, 0.2f, 1f);
+        final float scrollDp = s * ProfileSuction.SUCTION_END_DP;
+        islandCx = ProfileSuction.mix(legacyCx, islandRect.centerX(), s);
+        islandCy = ProfileSuction.mix(legacyCy, islandRect.centerY(), s);
+        islandR = legacyR * (float) Math.pow(Math.max(0f, 1f - s), ProfileSuction.RADIUS_EXPONENT);
+        avatarGooey.setIslandMode(true);
+        avatarGooey.setVisibility(islandR < 0.01f || alpha <= 0f ? View.GONE : View.VISIBLE);
+        final float[] shading = new float[3];
+        ProfileSuction.shading(s, shading);
+        final float restR = dp(90) / 2f;
+        avatarGooey.setSoftCopy(shading[2], islandCx, islandCy, islandR, islandR, dpf2(12) * Math.min(1f, islandR / restR));
+        suctionView.set(islandRect, -1f, islandCx, islandCy, islandR, islandR, s, alpha * ProfileSuction.overlayAlpha(scrollDp, s));
+        return true;
+    }
+
+    /** The island (ProfileActivity.computeIsland): the cutout, a round hole as its circle, else a pill above the screen. */
+    private boolean computeIsland() {
+        if (AndroidUtilities.statusBarHeight <= 0 || avatarGooey.getWidth() > avatarGooey.getHeight()) {
+            return false;
+        }
+        final org.telegram.messenger.NotchInfoUtils.NotchInfo notch = avatarGooey.notchInfo;
+        if (notch != null) {
+            if (notch.isLikelyCircle) {
+                final float w = notch.bounds.width();
+                islandRect.set(notch.bounds.centerX() - w / 2f, notch.bounds.bottom - w, notch.bounds.centerX() + w / 2f, notch.bounds.bottom);
+            } else {
+                islandRect.set(notch.bounds);
+            }
+        } else {
+            final float w = dpf2(ProfileSuction.PILL_WIDTH_DP);
+            final float cx = avatarGooey.getWidth() / 2f;
+            islandRect.set(cx - w / 2f, -AndroidUtilities.statusBarHeight, cx + w / 2f, 0);
+        }
+        return true;
     }
 
     private float avatarHideCenterY, avatarHideScale, avatarHideShown = -1;

@@ -438,6 +438,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
      * a black neck joins them, the photo darkens; no blur. Off: the gooey view's own suck-in, as before.
      */
     private ProfileSuctionView suctionView;
+    /** The capture under way is the drops' lens backdrop: the header's emoji pattern is in it (not in the buttons' glass). */
+    private boolean lensCapture;
     private boolean islandSuction;
     private float islandSuctionValue, islandScrollDp, islandCx, islandCy, islandR, islandRestR, legacyAvatarScale;
     private final RectF islandRect = new RectF();
@@ -1861,7 +1863,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         canvas.drawRect(0, 0, getMeasuredWidth(), y1, backgroundPaint);
                     }
                 }
-                if (hasEmoji && !capturing) {
+                // the buttons' glass leaves the pattern out, the drops' lens sees it (iOS: the backdrop under the drops)
+                if (hasEmoji && (!capturing || lensCapture)) {
                     final float loadedScale = emojiLoadedT.set(isEmojiLoaded());
                     boolean shoudIgnore = openAnimationInProgress && playProfileAnimation == 2;
                     if (!shoudIgnore && loadedScale > 0 && avatarContainer != null) {
@@ -6463,7 +6466,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 @Override
                 public void captureBackdrop(Canvas canvas, RectF rect) {
                     if (iBlur3Capture != null) {
-                        iBlur3Capture.capture(canvas, rect);
+                        lensCapture = true;
+                        try {
+                            iBlur3Capture.capture(canvas, rect);
+                        } finally {
+                            lensCapture = false;
+                        }
                     }
                     // iOS's lens sees everything under the drop (a backdrop layer): the name, the status and the buttons too;
                     // the glass's capture leaves them out, so they are drawn over it here
